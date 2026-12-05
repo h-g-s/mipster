@@ -23,11 +23,13 @@
 #include "CoinBuild.hpp"
 #include "CoinHelperFunctions.hpp"
 #include "CoinWarmStartBasis.hpp"
-#ifdef CBC_HAS_CLP
-#include "OsiClpSolverInterface.hpp"
-#else
+#ifndef CBC_HAS_CLP
 #undef CBC_USE_PAPILO
 #endif
+// Clp is part of this library, so the LP time limits below do not depend on
+// CBC_HAS_CLP: the autotools build never defines it, and code guarded by it
+// is compiled out.
+#include "OsiClpSolverInterface.hpp"
 #include "CglProbing.hpp"
 #include "CglDuplicateRow.hpp"
 #include "CoinPresolveDupcol.hpp"
@@ -1510,6 +1512,21 @@ static int analyze(OsiSolverInterface * solver)
     return numberChanged;
   else
     return -1;
+}
+/* Time limit for one LP solve inside the main preprocessing loop.
+   preDeadline is an absolute CoinGetTimeOfDay() time, >= 1.0e99 if none.
+   Only Clp takes a limit here; other solvers run unlimited, as before. */
+static void setLpDeadline(OsiSolverInterface *model, double preDeadline)
+{
+  OsiClpSolverInterface *clp = dynamic_cast< OsiClpSolverInterface * >(model);
+  if (clp && preDeadline < 1.0e99)
+    clp->getModelPtr()->setMaximumWallSeconds(std::max(preDeadline - CoinGetTimeOfDay(), 0.0));
+}
+static void clearLpDeadline(OsiSolverInterface *model, double preDeadline)
+{
+  OsiClpSolverInterface *clp = dynamic_cast< OsiClpSolverInterface * >(model);
+  if (clp && preDeadline < 1.0e99)
+    clp->getModelPtr()->setMaximumWallSeconds(-1.0);
 }
 OsiSolverInterface *
 CglPreProcess::preProcessNonDefault(OsiSolverInterface &model,
@@ -3121,7 +3138,6 @@ CglPreProcess::preProcessNonDefault(OsiSolverInterface &model,
     // whichever is smaller.  If it hits the cap the LP isn't optimal; we
     // fall through to return NULL so the caller retries with simple presolve.
     bool initialLpTimeLimitHit = false;
-#ifdef CBC_HAS_CLP
     {
       OsiClpSolverInterface *clpOsi = dynamic_cast<OsiClpSolverInterface *>(startModel2);
       if (clpOsi && preDeadline_ < 1.0e99) {
@@ -3134,9 +3150,6 @@ CglPreProcess::preProcessNonDefault(OsiSolverInterface &model,
         clpOsi->getModelPtr()->setMaximumWallSeconds(1.0e100);
       }
     }
-#else
-    startModel2->initialSolve();
-#endif
     numberIterationsPre_ += startModel2->getIterationCount();
     // double check (only if LP finished, not if we hit the 120s cap)
     if (!initialLpTimeLimitHit && !startModel2->isProvenOptimal() && CoinGetTimeOfDay() < preDeadline_) {
@@ -3166,7 +3179,6 @@ CglPreProcess::preProcessNonDefault(OsiSolverInterface &model,
         startModel2->getHintParam(OsiDoPresolveInInitial, saveHint, saveStrength);
         startModel2->setHintParam(OsiDoPresolveInInitial, true, OsiHintTry);
         startModel2->setHintParam(OsiDoDualInInitial, false, OsiHintTry);
-#ifdef CBC_HAS_CLP
         {
           OsiClpSolverInterface *clpOsi = dynamic_cast<OsiClpSolverInterface *>(startModel2);
           if (clpOsi && preDeadline_ < 1.0e99)
@@ -3175,16 +3187,12 @@ CglPreProcess::preProcessNonDefault(OsiSolverInterface &model,
           if (clpOsi && preDeadline_ < 1.0e99)
             clpOsi->getModelPtr()->setMaximumWallSeconds(1.0e100);
         }
-#else
-        startModel2->initialSolve();
-#endif
         numberIterationsPre_ += startModel2->getIterationCount();
         if (!startModel2->isProvenDualInfeasible() && CoinGetTimeOfDay() < preDeadline_) {
           CoinWarmStart *empty = startModel2->getEmptyWarmStart();
           startModel2->setWarmStart(empty);
           delete empty;
           startModel2->setHintParam(OsiDoDualInInitial, true, OsiHintTry);
-#ifdef CBC_HAS_CLP
           {
             OsiClpSolverInterface *clpOsi = dynamic_cast<OsiClpSolverInterface *>(startModel2);
             if (clpOsi && preDeadline_ < 1.0e99)
@@ -3193,9 +3201,6 @@ CglPreProcess::preProcessNonDefault(OsiSolverInterface &model,
             if (clpOsi && preDeadline_ < 1.0e99)
               clpOsi->getModelPtr()->setMaximumWallSeconds(1.0e100);
           }
-#else
-          startModel2->initialSolve();
-#endif
           numberIterationsPre_ += startModel2->getIterationCount();
         }
         startModel2->setHintParam(OsiDoPresolveInInitial, saveHint, saveStrength);
@@ -3718,6 +3723,9 @@ CglPreProcess::preProcessNonDefault(OsiSolverInterface &model,
       presolvedModel->getHintParam(OsiDoDualInInitial,
         saveTakeHint, saveStrength);
       double inspectLpStart1 = inspect_ ? CoinWallclockTime() : 0.0;
+      // The deadline set here also binds lpSolver_: racing clones the model
+      // with its time limit.
+      setLpDeadline(presolvedModel, preDeadline_);
       if (lpSolver_) {
         // Delegate to caller-provided strategy (racing, LPAuto, etc.).
         // Hint and strategy are the responsibility of lpSolver_.
@@ -3726,12 +3734,15 @@ CglPreProcess::preProcessNonDefault(OsiSolverInterface &model,
         presolvedModel->setHintParam(OsiDoDualInInitial, false, OsiHintTry);
         presolvedModel->initialSolve();
       }
+      clearLpDeadline(presolvedModel, preDeadline_);
       numberIterationsPre_ += presolvedModel->getIterationCount();
       if (inspect_) {
         FILE *fp = handler_->filePointer();
         if (fp) {
           const char *stat = presolvedModel->isProvenOptimal() ? "optimal"
-            : presolvedModel->isProvenPrimalInfeasible() ? "infeasible" : "not optimal";
+            : presolvedModel->isProvenPrimalInfeasible()       ? "infeasible"
+            : CoinGetTimeOfDay() >= preDeadline_               ? "time limit"
+                                                               : "not optimal";
           fprintf(fp, "  [Preproc LP pass %d] initialSolve: %.2fs  iters=%d  obj=%.6g  (%s)\n",
             iPass - doInitialPresolve + 1,
             CoinWallclockTime() - inspectLpStart1,
@@ -3742,12 +3753,27 @@ CglPreProcess::preProcessNonDefault(OsiSolverInterface &model,
       }
       if (!lpSolver_)
         presolvedModel->setHintParam(OsiDoDualInInitial, saveTakeHint, saveStrength);
+      if (!presolvedModel->isProvenOptimal() && CoinGetTimeOfDay() >= preDeadline_) {
+        // Out of time, not infeasible.  The presolved model is still an exact
+        // reduction, so return it as the "model totally solved" case above
+        // does, rather than NULL, which callers read as infeasible.
+        returnModel = presolvedModel;
+        numberSolvers_ = iPass + 1;
+        break;
+      }
       if (!presolvedModel->isProvenOptimal()) {
         writeDebugMps(presolvedModel, "bad2", NULL);
         CoinWarmStartBasis *slack = dynamic_cast< CoinWarmStartBasis * >(presolvedModel->getEmptyWarmStart());
         presolvedModel->setWarmStart(slack);
         delete slack;
+        setLpDeadline(presolvedModel, preDeadline_);
         presolvedModel->resolve();
+        clearLpDeadline(presolvedModel, preDeadline_);
+        if (!presolvedModel->isProvenOptimal() && CoinGetTimeOfDay() >= preDeadline_) {
+          returnModel = presolvedModel; // out of time, see above
+          numberSolvers_ = iPass + 1;
+          break;
+        }
         if (!presolvedModel->isProvenOptimal()) {
           returnModel = NULL;
           //printf("infeasible\n");
@@ -3863,12 +3889,16 @@ CglPreProcess::preProcessNonDefault(OsiSolverInterface &model,
 	 }
 #endif
 	 double inspectLpStart2 = inspect_ ? CoinWallclockTime() : 0.0;
+	 setLpDeadline(newModel, preDeadline_);
 	 newModel->resolve();
+	 clearLpDeadline(newModel, preDeadline_);
 	 if (inspect_) {
 	   FILE *fp = handler_->filePointer();
 	   if (fp) {
 	     const char *stat = newModel->isProvenOptimal() ? "optimal"
-	       : newModel->isProvenPrimalInfeasible() ? "infeasible" : "not optimal";
+	       : newModel->isProvenPrimalInfeasible()       ? "infeasible"
+	       : CoinGetTimeOfDay() >= preDeadline_         ? "time limit"
+	                                                    : "not optimal";
 	     fprintf(fp, "  [Preproc LP pass %d] resolve after cuts: %.2fs  iters=%d  obj=%.6g  (%s)"
 	       "  dualInfBefore=%d  primalInfBefore=%d  perturb=%d\n",
 	       iPass - doInitialPresolve + 1,
@@ -8847,7 +8877,6 @@ CglPreProcess::modified(OsiSolverInterface *model,
 	If solution needs to be refreshed, do resolve or initialSolve as appropriate.
       */
       if (needResolve) {
-#ifdef CBC_HAS_CLP
         // Helper: apply the preprocessing deadline to this LP solve so a single
         // expensive re-solve cannot outlast the overall time budget.
         auto applyPreDeadline = [&](OsiSolverInterface *m) {
@@ -8866,11 +8895,6 @@ CglPreProcess::modified(OsiSolverInterface *model,
           OsiClpSolverInterface *clp = dynamic_cast<OsiClpSolverInterface *>(m);
           return clp && clp->getModelPtr()->problemStatus() == 3; // stopped on time limit
         };
-#else
-        auto applyPreDeadline = [](OsiSolverInterface *) {};
-        auto clearPreDeadline = [](OsiSolverInterface *) {};
-        auto lpTimedOut = [](OsiSolverInterface *) -> bool { return false; };
-#endif
         if (rebuilt) {
           // basis shot to bits?
           bool saveHint;
