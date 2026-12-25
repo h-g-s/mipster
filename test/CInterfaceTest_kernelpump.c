@@ -45,6 +45,8 @@ static const KpTestCase kp_test_cases[] = {
   {"mis_n15_sd42_random_uniform",           -361.0,     10000, 60},
   {"fcnf_grid_5x5_fixedheavy",               286.61,    50000, 60},
   {"fcnf_random_n20_d4_tight",               658.59,    50000, 60},
+  /* C interface objective values are the coefficient dot product. */
+  {"kernelpump_offset",                        3.0,       100, 60},
 };
 
 static const int NUM_TESTS = sizeof(kp_test_cases) / sizeof(kp_test_cases[0]);

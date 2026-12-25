@@ -533,10 +533,11 @@ int CbcHeuristicKernelPump::solution(double &objectiveValue, double *newSolution
       continue;
     const double *objective = solver->getObjCoefficients();
     const double direction = solver->getObjSense();
-    double value = 0.0;
+    double offset = 0.0;
+    solver->getDblParam(OsiObjOffset, offset);
+    double value = -offset;
     for (int j = 0; j < numberColumns; j++)
-      value += objective[j] * candidate[j];
-    value *= direction;
+      value += direction * objective[j] * candidate[j];
     if (value < objectiveValue) {
       objectiveValue = value;
       std::copy(candidate.begin(), candidate.end(), newSolution);

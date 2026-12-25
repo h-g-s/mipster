@@ -907,7 +907,8 @@ dist_pkgtestfixture_DATA = \
   fixtures/gap_5a35t_sd137_tight_anticorr_variable.mps.gz \
   fixtures/gap_5a20t_sd42_tight_uniform_uniform.mps.gz \
   fixtures/gap_5a20t_sd137_tight_structured_uniform.mps.gz \
-  fixtures/gap_10a30t_sd42_medium_uniform_uniform.mps.gz
+  fixtures/gap_10a30t_sd42_medium_uniform_uniform.mps.gz \
+  fixtures/kernelpump_offset.mps.gz
 
 
 # Reference optimal solution files (for -debugCuts diagnostic pass)
